@@ -383,7 +383,7 @@ describe('NDJSONParser — CRLF and carriage-return handling', () => {
 		expect(out).toEqual([{ a: 'x' + CR + 'y' }])
 	})
 
-	it('does NOT split on a lone \\r — CR-only line endings buffer entirely (limitation)', () => {
+	it('never splits on a lone \\r — CR-only line endings buffer entirely (limitation)', () => {
 		const parser = new NDJSONParser({ strict: false })
 
 		// Old-Mac CR-only framing is NOT NDJSON: the parser splits on `\n` alone, so a
@@ -625,18 +625,18 @@ describe('NDJSONParser — property / invariant suite (chunking invariance)', ()
 
 	const EXPECTED = new NDJSONParser({ strict: false }).parse(CORPUS)
 
-	it('quick check: the corpus decodes records, so a chunking has something to lose', () => {
+	it('decodes the corpus records, so a chunking has something to lose', () => {
 		expect(EXPECTED.length).toBe(6)
 	})
 
-	it('every fixed-size and two-way-split chunking of the corpus matches the whole-string parse', () => {
+	it('matches the whole-string parse across fixed-size and two-way-split chunkings', () => {
 		for (const chunks of chunkings(CORPUS)) {
 			const parser = new NDJSONParser({ strict: false })
 			expect(feedAll(parser, chunks)).toEqual(EXPECTED)
 		}
 	})
 
-	it('25 seeded-fuzz random partitions of the corpus all match the whole-string parse', () => {
+	it('matches the whole-string parse across 25 seeded-fuzz random partitions', () => {
 		const rng = seededRandom(0xc0ffee)
 
 		Array.from({ length: 25 }, () => {
@@ -646,7 +646,7 @@ describe('NDJSONParser — property / invariant suite (chunking invariance)', ()
 		})
 	})
 
-	it('the exhaustive two-chunk split of a smaller corpus reassembles identically at every cut', () => {
+	it('reassembles identically at every cut of an exhaustive two-chunk split', () => {
 		const small = '{"a":1}' + LF + '{"b":2}' + LF + '{"c":3}' + LF
 		const expected = new NDJSONParser().parse(small)
 
@@ -657,7 +657,7 @@ describe('NDJSONParser — property / invariant suite (chunking invariance)', ()
 		}
 	})
 
-	it('byte-at-a-time feeding of the corpus matches the whole-string parse', () => {
+	it('matches the whole-string parse when feeding the corpus byte at a time', () => {
 		const parser = new NDJSONParser({ strict: false })
 		const records: Array<Record<string, unknown>> = []
 		for (const character of CORPUS) records.push(...parser.parse(character))
@@ -753,7 +753,7 @@ describe('NDJSONParser — volume / adversarial battery (CI-fast, deterministic)
 		}
 	})
 
-	it('interleaved malformed lines within a large volume do not derail subsequent valid records', () => {
+	it('skips interleaved malformed lines within a large volume without derailing subsequent records', () => {
 		const count = 1000
 		const stream = Array.from({ length: count }, (_, index) =>
 			[
@@ -778,7 +778,7 @@ describe('NDJSONParser — volume / adversarial battery (CI-fast, deterministic)
 })
 
 describe('NDJSONParser — SSE-benchmark-scale volume battery (CI-fast, deterministic)', () => {
-	it('10,000 records fed at varied chunk sizes: no loss, no duplication, no reorder', () => {
+	it('parses 10,000 records fed at varied chunk sizes with no loss, duplication, or reorder', () => {
 		const count = 10_000
 		const stream = Array.from({ length: count }, (_, index) => JSON.stringify({ index }) + LF).join(
 			'',

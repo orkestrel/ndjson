@@ -40,7 +40,7 @@ describe('createNDJSONParser', () => {
 		expect(first.parse('}\n')).toEqual([{ a: 1 }])
 	})
 
-	it('two createNDJSONParser() instances are fully independent (state isolation)', () => {
+	it('isolates state across independent createNDJSONParser() instances', () => {
 		const first = createNDJSONParser()
 		const second = createNDJSONParser()
 
@@ -50,7 +50,7 @@ describe('createNDJSONParser', () => {
 		expect(first.parse('}\n')).toEqual([{ buffered: true }])
 	})
 
-	it('a factory-built parser behaves identically to `new NDJSONParser()` over a shared corpus', () => {
+	it('behaves identically between createNDJSONParser() and `new NDJSONParser()` over a shared corpus', () => {
 		const corpus =
 			'{"message":{"content":"The"},"done":false}\n' +
 			'{"message":{"content":" quick"},"done":false}\n' +
