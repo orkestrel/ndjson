@@ -1,10 +1,4 @@
-import type {
-	Matrix,
-	MatrixCase,
-	MatrixSubject,
-	StateScenario,
-	StateTransition,
-} from '@orkestrel/test'
+import type { Matrix, MatrixCase, StateScenario, StateTransition } from '@orkestrel/test'
 import type { NDJSONParserInterface } from '@src/core'
 import { attempt } from '@orkestrel/contract'
 import { captureError, parseMatrix, resolveMatrix } from '@orkestrel/test'
@@ -311,64 +305,22 @@ export function collectNDJSONCases(): readonly MatrixCase[] {
 	})
 }
 
-/** Builds all 40 `(from × event × mode)` matrix subjects. */
-export function buildNDJSONSubjects(): readonly MatrixSubject[] {
-	return NDJSON_PARSER_MODES.flatMap((mode) =>
-		NDJSON_PARSER_STATES.flatMap((from) =>
-			NDJSON_PARSER_EVENTS.map((event) => ({ from, event, mode })),
-		),
-	)
-}
-
-/** Builds a mutated matrix copy for planted-fault transition and rule negative controls. */
-export function buildNDJSONPlantedFault(
-	fault:
-		| 'missing_cell'
-		| 'conflict'
-		| 'unreachable_state'
-		| 'unintended_sink'
-		| 'terminal_exit'
-		| 'ungrounded_prose',
-): Matrix {
-	const text = readNDJSONMatrixText()
-	const base = text.trimEnd()
-	if (fault === 'missing_cell') {
-		return parseMatrix(
-			'ndjson',
-			base
-				.split(/\r?\n/u)
-				.filter((line) => !line.startsWith('| ndjson-13 '))
-				.join('\n'),
-		)
-	}
-	if (fault === 'conflict') {
-		return parseMatrix(
-			'ndjson',
-			`${base}\n| ndjson-99 | empty | partial | strict | empty | nothing | absent | Conflicting partial transition. | holds | |\n`,
-		)
-	}
+/** Builds a mutated matrix copy for planted-fault transition graph negative controls. */
+export function buildNDJSONPlantedFault(fault: 'unreachable_state' | 'unintended_sink'): Matrix {
+	const base = readNDJSONMatrixText().trimEnd()
 	if (fault === 'unreachable_state') {
 		return parseMatrix(
 			'ndjson',
 			`${base}\n| ndjson-99 | orphan | emptyChunk | strict | orphan | nothing | absent | Self-loop on orphan state. | holds | |\n`,
 		)
 	}
-	if (fault === 'unintended_sink') {
-		const withoutClear = base
-			.split(/\r?\n/u)
-			.filter((line) => !line.startsWith('| ndjson-13 '))
-			.join('\n')
-		const events = NDJSON_PARSER_EVENTS.join(' \\| ')
-		return parseMatrix(
-			'ndjson',
-			`${withoutClear}\n| ndjson-13 | buffering | clear | strict \\| lenient | empty | nothing | absent | Clears buffering back to empty. | holds | |\n| ndjson-14 | empty | clear | strict \\| lenient | sink | nothing | absent | Enters an unintended sink state from empty. | holds | |\n| ndjson-15 | sink | ${events} | strict \\| lenient | sink | nothing | absent | Loops forever inside sink. | holds | |\n`,
-		)
-	}
-	if (fault === 'terminal_exit') {
-		return parseMatrix('ndjson', base)
-	}
+	const withoutClear = base
+		.split(/\r?\n/u)
+		.filter((line) => !line.startsWith('| ndjson-13 '))
+		.join('\n')
+	const events = NDJSON_PARSER_EVENTS.join(' \\| ')
 	return parseMatrix(
 		'ndjson',
-		`${base}\n| ndjson-99 | empty | clear | | empty | nothing | absent | Mentions mode without checking mode. | holds | |\n`,
+		`${withoutClear}\n| ndjson-13 | buffering | clear | strict \\| lenient | empty | nothing | absent | Clears buffering back to empty. | holds | |\n| ndjson-14 | empty | clear | strict \\| lenient | sink | nothing | absent | Enters an unintended sink state from empty. | holds | |\n| ndjson-15 | sink | ${events} | strict \\| lenient | sink | nothing | absent | Loops forever inside sink. | holds | |\n`,
 	)
 }

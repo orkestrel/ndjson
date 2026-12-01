@@ -20,6 +20,8 @@ import {
 	CLEAN_RECORDS,
 	chunkings,
 	CR,
+	drainByByte,
+	drainStream,
 	feedAll,
 	FF,
 	LF,
@@ -93,6 +95,26 @@ describe('feedAll', () => {
 	it('returns no records when no chunk completes a line', () => {
 		expect(feedAll(new NDJSONParser(), [])).toEqual([])
 		expect(feedAll(new NDJSONParser(), ['', ''])).toEqual([])
+	})
+})
+
+describe('drainStream', () => {
+	it('parses CLEAN_CORPUS across fixed-width chunks into CLEAN_RECORDS', () => {
+		expect(drainStream(CLEAN_CORPUS, 7)).toEqual(CLEAN_RECORDS)
+	})
+
+	it('returns an empty array for an empty stream', () => {
+		expect(drainStream('', 4)).toEqual([])
+	})
+})
+
+describe('drainByByte', () => {
+	it('parses the requested count of numbered records one character at a time', () => {
+		expect(drainByByte(3)).toEqual([{ index: 0 }, { index: 1 }, { index: 2 }])
+	})
+
+	it('returns an empty array when count is zero', () => {
+		expect(drainByByte(0)).toEqual([])
 	})
 })
 

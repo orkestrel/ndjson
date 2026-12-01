@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 import {
 	buildNDJSONPlantedFault,
 	buildNDJSONScenarios,
-	buildNDJSONSubjects,
 	buildNDJSONTransitions,
 	collectNDJSONCases,
 	createNDJSONScenarioContext,
@@ -43,7 +42,6 @@ describe('NDJSON matrix loader and catalogs', () => {
 	})
 
 	it('enumerates all 40 state-event-mode combinations and transitions', () => {
-		expect(buildNDJSONSubjects()).toHaveLength(40)
 		expect(buildNDJSONTransitions()).toHaveLength(40)
 		expect(buildNDJSONScenarios()).toHaveLength(40)
 		expect(collectNDJSONCases()).toHaveLength(40)
@@ -65,10 +63,7 @@ describe('NDJSONScenarioContext and planted faults', () => {
 	})
 
 	it('builds distinct planted fault copies for negative controls', () => {
-		expect(buildNDJSONPlantedFault('missing_cell').rows).toHaveLength(12)
-		expect(buildNDJSONPlantedFault('conflict').rows).toHaveLength(14)
 		expect(buildNDJSONPlantedFault('unreachable_state').rows).toHaveLength(14)
 		expect(buildNDJSONPlantedFault('unintended_sink').rows).toHaveLength(15)
-		expect(buildNDJSONPlantedFault('ungrounded_prose').rows).toHaveLength(14)
 	})
 })

@@ -1,7 +1,12 @@
 import {
+	appendMatrixConflict,
+	buildMatrixSubjects,
+	dropMatrixRow,
 	executeScenarios,
 	filterMatrixDistinct,
 	renderMatrixFindings,
+	replaceMatrixRow,
+	replaceMatrixWhy,
 	scanMatrix,
 	scanMatrixCases,
 	scanMatrixIdle,
@@ -14,7 +19,6 @@ import { describe, expect, it } from 'vitest'
 import {
 	buildNDJSONPlantedFault,
 	buildNDJSONScenarios,
-	buildNDJSONSubjects,
 	collectNDJSONCases,
 	createNDJSONScenarioContext,
 	NDJSON_PARSER_EVENTS,
@@ -70,7 +74,11 @@ describe('NDJSONParser state-transition matrix proofs', () => {
 
 	it('reaches every rule row and verifies all 40 observed real-parser cases', () => {
 		const matrix = readNDJSONMatrix()
-		const subjects = buildNDJSONSubjects()
+		const subjects = buildMatrixSubjects({
+			mode: NDJSON_PARSER_MODES,
+			from: NDJSON_PARSER_STATES,
+			event: NDJSON_PARSER_EVENTS,
+		})
 		const cases = filterMatrixDistinct(collectNDJSONCases())
 
 		expect(renderMatrixFindings(scanMatrixIdle(matrix, subjects, 'today'))).toBe('')
@@ -95,7 +103,7 @@ describe('NDJSONParser state-transition matrix proofs', () => {
 
 describe('NDJSON matrix planted negative controls', () => {
 	it('catches a missing transition cell through scanMatrixTransitions', () => {
-		const matrix = buildNDJSONPlantedFault('missing_cell')
+		const matrix = dropMatrixRow(readNDJSONMatrix(), 'ndjson-13')
 		const findings = scanMatrixTransitions(matrix, {
 			states: [...NDJSON_PARSER_STATES],
 			events: [...NDJSON_PARSER_EVENTS],
@@ -111,7 +119,7 @@ describe('NDJSON matrix planted negative controls', () => {
 	})
 
 	it('catches a planted nondeterministic transition conflict through scanMatrix and scanMatrixTransitions', () => {
-		const matrix = buildNDJSONPlantedFault('conflict')
+		const matrix = appendMatrixConflict(readNDJSONMatrix(), 'ndjson-1', 'to', 'buffering')
 		const staticFindings = scanMatrix(matrix)
 		const transitionFindings = scanMatrixTransitions(matrix, {
 			states: [...NDJSON_PARSER_STATES],
@@ -188,11 +196,18 @@ describe('NDJSON matrix planted negative controls', () => {
 	})
 
 	it('catches ungrounded prose concepts through scanMatrixSpoken', () => {
-		const matrix = buildNDJSONPlantedFault('ungrounded_prose')
+		const matrix = replaceMatrixWhy(
+			replaceMatrixRow(readNDJSONMatrix(), 'ndjson-13', (row) => ({
+				...row,
+				checks: row.checks.filter((check) => check.field !== 'mode'),
+			})),
+			'ndjson-13',
+			'Mentions mode without checking mode.',
+		)
 		const findings = scanMatrixSpoken(matrix, NDJSON_SPOKEN)
 
 		expect(
-			findings.some((finding) => finding.id === 'ndjson-99' && finding.rule === 'condition'),
+			findings.some((finding) => finding.id === 'ndjson-13' && finding.rule === 'condition'),
 		).toBe(true)
 	})
 })
