@@ -1,6 +1,6 @@
 import { NDJSONParser, isNDJSONError } from '@src/core'
 import { attempt, seededRandom } from '@orkestrel/contract'
-import { captureError } from '@orkestrel/test'
+import { buildChunkSequences, captureError, feedChunks, partitionChunks } from '@orkestrel/test'
 import { describe, expect, it } from 'vitest'
 import {
 	BACKSLASH,
@@ -9,11 +9,8 @@ import {
 	LF,
 	tabulation,
 	VT,
-	chunkings,
 	drainStream,
 	drainByByte,
-	feedAll,
-	partition,
 	CLEAN_CORPUS,
 	CLEAN_RECORDS,
 	MALFORMED_LINES,
@@ -630,9 +627,9 @@ describe('NDJSONParser — property / invariant suite (chunking invariance)', ()
 	})
 
 	it('matches the whole-string parse across fixed-size and two-way-split chunkings', () => {
-		for (const chunks of chunkings(CORPUS)) {
+		for (const chunks of buildChunkSequences(CORPUS)) {
 			const parser = new NDJSONParser({ strict: false })
-			expect(feedAll(parser, chunks)).toEqual(EXPECTED)
+			expect(feedChunks(parser, chunks)).toEqual(EXPECTED)
 		}
 	})
 
@@ -640,9 +637,9 @@ describe('NDJSONParser — property / invariant suite (chunking invariance)', ()
 		const rng = seededRandom(0xc0ffee)
 
 		Array.from({ length: 25 }, () => {
-			const chunks = partition(CORPUS, rng)
+			const chunks = partitionChunks(CORPUS, rng)
 			const parser = new NDJSONParser({ strict: false })
-			expect(feedAll(parser, chunks)).toEqual(EXPECTED)
+			expect(feedChunks(parser, chunks)).toEqual(EXPECTED)
 		})
 	})
 
@@ -652,7 +649,7 @@ describe('NDJSONParser — property / invariant suite (chunking invariance)', ()
 
 		for (const cut of Array.from({ length: small.length + 1 }).keys()) {
 			const parser = new NDJSONParser()
-			const records = feedAll(parser, [small.slice(0, cut), small.slice(cut)])
+			const records = feedChunks(parser, [small.slice(0, cut), small.slice(cut)])
 			expect(records).toEqual(expected)
 		}
 	})
@@ -684,7 +681,7 @@ describe('NDJSONParser — unicode chunk-boundary splits (astral / combining mar
 	it('decodes the value byte-identically at every two-chunk split index (including mid-surrogate-pair cuts)', () => {
 		for (const cut of Array.from({ length: line.length + 1 }).keys()) {
 			const parser = new NDJSONParser()
-			const records = feedAll(parser, [line.slice(0, cut), line.slice(cut)])
+			const records = feedChunks(parser, [line.slice(0, cut), line.slice(cut)])
 			expect(records).toEqual(expected)
 		}
 	})
@@ -886,20 +883,20 @@ describe('NDJSONParser — strict mode', () => {
 	})
 
 	it('keeps strict records across chunkings', () => {
-		for (const chunks of chunkings(CLEAN_CORPUS)) {
-			expect(feedAll(new NDJSONParser({ strict: true }), chunks)).toEqual(CLEAN_RECORDS)
+		for (const chunks of buildChunkSequences(CLEAN_CORPUS)) {
+			expect(feedChunks(new NDJSONParser({ strict: true }), chunks)).toEqual(CLEAN_RECORDS)
 		}
 
 		const rng = seededRandom(0x5eed)
-		for (const chunks of Array.from({ length: 50 }, () => partition(CLEAN_CORPUS, rng))) {
-			expect(feedAll(new NDJSONParser({ strict: true }), chunks)).toEqual(CLEAN_RECORDS)
+		for (const chunks of Array.from({ length: 50 }, () => partitionChunks(CLEAN_CORPUS, rng))) {
+			expect(feedChunks(new NDJSONParser({ strict: true }), chunks)).toEqual(CLEAN_RECORDS)
 		}
 	})
 
 	it('skips what the default refuses when not strict', () => {
-		for (const chunks of chunkings(MIXED_CORPUS)) {
-			expect(feedAll(new NDJSONParser({ strict: false }), chunks)).toEqual(MIXED_RECORDS)
-			const error = captureError(() => feedAll(new NDJSONParser(), chunks))
+		for (const chunks of buildChunkSequences(MIXED_CORPUS)) {
+			expect(feedChunks(new NDJSONParser({ strict: false }), chunks)).toEqual(MIXED_RECORDS)
+			const error = captureError(() => feedChunks(new NDJSONParser(), chunks))
 			expect(isNDJSONError(error) && error.code).toBe('SYNTAX')
 		}
 	})

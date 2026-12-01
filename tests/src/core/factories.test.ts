@@ -1,7 +1,7 @@
 import { NDJSONParser, createNDJSONParser, isNDJSONError } from '@src/core'
-import { captureError } from '@orkestrel/test'
+import { captureError, feedChunks } from '@orkestrel/test'
 import { describe, expect, it } from 'vitest'
-import { feedAll, LF } from '../../setup.js'
+import { LF } from '../../setup.js'
 
 // The parser factory — createNDJSONParser returns a working NDJSONParserInterface.
 // Full buffering / malformed / cross-chunk behavior lives in NDJSONParser.test.ts;
@@ -56,8 +56,8 @@ describe('createNDJSONParser', () => {
 			'{"message":{"content":" quick"},"done":false}\n' +
 			'{"message":{"content":""},"done":true,"eval_count":2}\n'
 
-		const fromFactory = feedAll(createNDJSONParser(), [corpus])
-		const fromClass = feedAll(new NDJSONParser(), [corpus])
+		const fromFactory = feedChunks(createNDJSONParser(), [corpus])
+		const fromClass = feedChunks(new NDJSONParser(), [corpus])
 
 		expect(fromFactory).toEqual(fromClass)
 	})
