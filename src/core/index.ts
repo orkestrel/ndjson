@@ -1,4 +1,6 @@
 export * from './types.js'
 export * from './errors.js'
+export * from './helpers.js'
+export * from './parsers.js'
 export * from './NDJSONParser.js'
 export * from './factories.js'
