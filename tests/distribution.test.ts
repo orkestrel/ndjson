@@ -78,27 +78,29 @@ const imported = await import(process.argv[2])
 const required = createRequire(import.meta.url)(process.argv[2])
 const copied = await import(pathToFileURL(process.argv[3]).href)
 class DerivedError extends imported.NDJSONError {}
-const subclass = new DerivedError('SYNTAX', 'subclass')
+const subclass = new DerivedError('subclass', { code: 'SYNTAX' })
 subclass.name = 'DerivedError'
 const brand = Symbol.for('@orkestrel/ndjson.NDJSONError')
 const entries = [imported, required, copied]
 assert.equal(new Set(entries.map((entry) => entry.NDJSONError)).size, entries.length)
 for (const entry of [imported, required, copied]) {
 	for (const other of [imported, required, copied]) {
-		const error = new other.NDJSONError('SYNTAX', 'closed')
-		assert.equal(entry.isNDJSONError(error), true)
-		const descriptor = Object.getOwnPropertyDescriptor(error, brand)
-		assert.equal(descriptor?.value, error)
-		assert.equal(descriptor?.enumerable, false)
-		assert.equal(descriptor?.writable, false)
-		assert.equal(entry.isNDJSONError(new Proxy(error, {})), false)
+		for (const code of ['SYNTAX', 'RECORD', 'LIMIT', 'OPTION']) {
+			const error = new other.NDJSONError('closed', { code, context: { line: 1 } })
+			assert.equal(entry.isNDJSONError(error), true)
+			const descriptor = Object.getOwnPropertyDescriptor(error, brand)
+			assert.equal(descriptor?.value, error)
+			assert.equal(descriptor?.enumerable, false)
+			assert.equal(descriptor?.writable, false)
+			assert.equal(entry.isNDJSONError(new Proxy(error, {})), false)
+		}
 	}
 	assert.equal(entry.isNDJSONError(subclass), true)
 	assert.equal(entry.isNDJSONError(Object.assign(new Error('look-alike'), { code: 'SYNTAX' })), false)
-	const plain = {}
+	const plain = { code: 'SYNTAX' }
 	Object.defineProperty(plain, brand, { value: plain })
 	assert.equal(entry.isNDJSONError(plain), false)
-	const invalid = new imported.NDJSONError('SYNTAX', 'invalid')
+	const invalid = new imported.NDJSONError('invalid', { code: 'SYNTAX' })
 	Object.defineProperty(invalid, 'code', { value: 'FOREIGN' })
 	assert.equal(entry.isNDJSONError(invalid), false)
 }

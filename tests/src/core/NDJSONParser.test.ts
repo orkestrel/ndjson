@@ -1,16 +1,22 @@
 import { NDJSONParser, isNDJSONError } from '@src/core'
 import { attempt, seededRandom } from '@orkestrel/contract'
-import { buildChunkSequences, captureError, feedChunks, partitionChunks } from '@orkestrel/test'
+import {
+	buildChunkSequences,
+	captureError,
+	feedChunks,
+	partitionChunks,
+	sliceChunks,
+} from '@orkestrel/test'
 import { describe, expect, it } from 'vitest'
 import {
 	BACKSLASH,
 	CR,
 	FF,
 	LF,
-	tabulation,
+	TAB_CHARACTER,
 	VT,
 	drainStream,
-	drainByByte,
+	drainCharacters,
 	CLEAN_CORPUS,
 	CLEAN_RECORDS,
 	MALFORMED_LINES,
@@ -19,16 +25,15 @@ import {
 	NON_RECORD_LINES,
 	NON_STRING_CHUNKS,
 	STRICT_OPTIONS,
+	INVALID_OPTIONS,
 	TRIMMED_SPACES,
+	buildThrowingOptionProxy,
 } from '../../setup.js'
 
-// The NDJSON stream parser — the load-bearing behavior is partial-line buffering:
-// split the buffer on `\n`, emit every COMPLETE (`\n`-terminated) line parsed to a
-// record, and retain the trailing partial line for the next call. Records only: the
-// default parser refuses a malformed or non-record line, and the blocks that build a
-// `strict: false` parser pin the opt-out that skips it. A never-terminated line stays
-// buffered forever, unless a refusal in the same call clears the buffer. Driven
-// entirely with plain strings — no network, no provider, no fakes.
+// The NDJSON stream parser — partial-line buffering stores incomplete fragment segments
+// without rescanning earlier text, emits complete `\n`-terminated object lines as
+// records, flushes a trailing unterminated line on `flush()`, and drops held fragments
+// on `clear()`. Driven with plain strings — no network, provider, or fake modules.
 
 describe('NDJSONParser — complete lines', () => {
 	it('parses a single complete line to one record', () => {
@@ -67,7 +72,7 @@ describe('NDJSONParser — partial-line buffering', () => {
 
 		// One complete line + a trailing partial — only the complete one emits.
 		expect(parser.parse('{"x":1}\n{"y"')).toEqual([{ x: 1 }])
-		// The buffer holds `{"y"`; it completes once the rest + a `\n` arrive.
+		// The buffer holds `{"y"`; it completes after the rest + a `\n` arrive.
 		expect(parser.parse(':2}\n')).toEqual([{ y: 2 }])
 	})
 
@@ -84,18 +89,18 @@ describe('NDJSONParser — partial-line buffering', () => {
 
 		// A complete line emits; the trailing fragment (no `\n`) stays buffered.
 		expect(parser.parse('{"done":false}\n{"done"')).toEqual([{ done: false }])
-		// Still no terminating `\n` — nothing new emits, the fragment grows.
+		// Still no terminating `\n` — nothing emits, the fragment grows.
 		expect(parser.parse(':tru')).toEqual([])
-		// The `\n` finally arrives — the buffered fragment emits.
+		// The `\n` arrives — the buffered fragment emits.
 		expect(parser.parse('e}\n')).toEqual([{ done: true }])
 	})
 })
 
 describe('NDJSONParser — Ollama-style stream at arbitrary chunk boundaries', () => {
 	// A realistic Ollama /api/chat NDJSON stream: a run of content deltas, then a
-	// terminal `done` frame. Reassembly must be independent of WHERE the bytes were
-	// chunked — so we feed the exact same stream split three different ways and
-	// assert the same records come back.
+	// terminal `done` frame. Reassembly cannot depend on WHERE the bytes were
+	// chunked — the test feeds the exact same stream split three different ways and
+	// asserts the same records come back.
 	const stream =
 		'{"message":{"content":"The"},"done":false}\n' +
 		'{"message":{"content":" quick"},"done":false}\n' +
@@ -125,8 +130,7 @@ describe('NDJSONParser — Ollama-style stream at arbitrary chunk boundaries', (
 		// Exhaustive: a two-chunk split at every index reassembles identically.
 		for (const cut of Array.from({ length: stream.length + 1 }).keys()) {
 			const parser = new NDJSONParser()
-			const records = [...parser.parse(stream.slice(0, cut)), ...parser.parse(stream.slice(cut))]
-			expect(records).toEqual(expected)
+			expect(feedChunks(parser, [stream.slice(0, cut), stream.slice(cut)])).toEqual(expected)
 		}
 	})
 
@@ -155,7 +159,7 @@ describe('NDJSONParser — default refusals', () => {
 		expect(isNDJSONError(error) && error.code).toBe('RECORD')
 	})
 
-	it('refuses under every option value but false', () => {
+	it('refuses under every valid strict option value', () => {
 		const misses = STRICT_OPTIONS.filter((options) => {
 			const error = captureError(() =>
 				Reflect.apply(NDJSONParser.prototype.parse, Reflect.construct(NDJSONParser, [options]), [
@@ -166,6 +170,26 @@ describe('NDJSONParser — default refusals', () => {
 		})
 
 		expect(misses).toEqual([])
+	})
+
+	it.for(INVALID_OPTIONS)('refuses invalid option input (%s) with OPTION', ([, options]) => {
+		const error = captureError(() => Reflect.construct(NDJSONParser, [options]))
+
+		expect(isNDJSONError(error) && error.code).toBe('OPTION')
+	})
+
+	it('carries key, known keys, and cause metadata on OPTION refusals', () => {
+		const unknownError = captureError(() => Reflect.construct(NDJSONParser, [{ badKey: 1 }]))
+		expect(isNDJSONError(unknownError) && unknownError.code).toBe('OPTION')
+		expect(isNDJSONError(unknownError) && unknownError.context).toEqual({
+			key: 'badKey',
+			reason: 'unknown',
+			known: ['strict', 'limit'],
+		})
+
+		const trapError = captureError(() => new NDJSONParser(buildThrowingOptionProxy()))
+		expect(isNDJSONError(trapError) && trapError.code).toBe('OPTION')
+		expect(isNDJSONError(trapError) && trapError.cause).toBeInstanceOf(RangeError)
 	})
 
 	it('matches an explicit strict parser over a stream that ends in a refusal', () => {
@@ -220,12 +244,25 @@ describe('NDJSONParser — non-string chunks', () => {
 		)
 	})
 
-	it('leaves the parser cleared, as a refused line does', () => {
-		const parser = new NDJSONParser()
+	it('resets the buffered partial line while keeping skipped and line counts', () => {
+		const strictParser = new NDJSONParser()
+		expect(strictParser.parse('{"a":1}' + LF + '{"a":1')).toEqual([{ a: 1 }])
+		const strictError = captureError(() =>
+			Reflect.apply(strictParser.parse, strictParser, [undefined]),
+		)
+		expect(isNDJSONError(strictError) && strictError.code).toBe('SYNTAX')
+		expect(isNDJSONError(strictError) && strictError.context).toEqual({ line: 2 })
+		expect(strictParser.parse('{"b":2}' + LF)).toEqual([{ b: 2 }])
+		const nextError = captureError(() => strictParser.parse('bad' + LF))
+		expect(isNDJSONError(nextError) && nextError.context).toEqual({ line: 3 })
 
-		expect(parser.parse('{"a":1')).toEqual([])
-		captureError(() => Reflect.apply(parser.parse, parser, [undefined]))
-		expect(parser.parse('{"b":2}' + LF)).toEqual([{ b: 2 }])
+		const lenientParser = new NDJSONParser({ strict: false })
+		expect(lenientParser.parse('bad' + LF + '{"partial":')).toEqual([])
+		expect(lenientParser.skipped).toBe(1)
+		captureError(() => Reflect.apply(lenientParser.parse, lenientParser, [undefined]))
+		expect(lenientParser.skipped).toBe(1)
+		expect(lenientParser.parse('not-json' + LF)).toEqual([])
+		expect(lenientParser.skipped).toBe(2)
 	})
 })
 
@@ -249,10 +286,10 @@ describe('NDJSONParser — lenient opt-out: malformed and non-record lines', () 
 		expect(parser.parse('1\n2\n[]\nnull\n')).toEqual([])
 	})
 
-	it('never throws on a truncated-JSON fragment left in the buffer', () => {
+	it('never throws on a truncated-JSON line in lenient mode', () => {
 		const parser = new NDJSONParser({ strict: false })
 
-		// A `\n`-terminated truncated object IS a complete (malformed) line → skipped.
+		// A `\n`-terminated truncated object IS a complete (malformed) line -> skipped.
 		expect(parser.parse('{"oops":\n{"ok":1}\n')).toEqual([{ ok: 1 }])
 	})
 })
@@ -292,14 +329,14 @@ describe('NDJSONParser — empty and whitespace lines', () => {
 })
 
 describe('NDJSONParser — never-terminated line', () => {
-	it('never emits a line that never receives a trailing newline', () => {
+	it('withholds a line that never receives a trailing newline across parse calls', () => {
 		const parser = new NDJSONParser()
 
-		// Fed across several calls, but no `\n` ever — correctly never emitted.
+		// Fed across several calls, but no `\n` arrives — remains buffered until `flush()` or `\n`.
 		expect(parser.parse('{"a"')).toEqual([])
 		expect(parser.parse(':1,')).toEqual([])
 		expect(parser.parse('"b":2}')).toEqual([])
-		// Even a syntactically-complete object is incomplete as a LINE without `\n`.
+		// Even a syntactically-complete object is incomplete in `parse` without `\n`.
 		expect(parser.parse('')).toEqual([])
 	})
 })
@@ -312,7 +349,7 @@ describe('NDJSONParser — clear', () => {
 		expect(parser.parse('{"a":1,"b')).toEqual([])
 		parser.clear()
 
-		// The old fragment is gone — the previously-completing tail is now its own
+		// The old fragment is gone — the previously-completing tail is its own
 		// (malformed) line and is dropped, while a fresh valid line parses normally.
 		expect(parser.parse('":2}\n{"fresh":true}\n')).toEqual([{ fresh: true }])
 	})
@@ -380,14 +417,13 @@ describe('NDJSONParser — CRLF and carriage-return handling', () => {
 		expect(out).toEqual([{ a: 'x' + CR + 'y' }])
 	})
 
-	it('never splits on a lone \\r — CR-only line endings buffer entirely (limitation)', () => {
+	it('never splits on a lone \\r and skips it as invalid JSON in lenient mode', () => {
 		const parser = new NDJSONParser({ strict: false })
 
-		// Old-Mac CR-only framing is NOT NDJSON: the parser splits on `\n` alone, so a
-		// `\r`-separated stream is one never-terminated line and emits nothing.
+		// Old-Mac CR-only framing is not NDJSON: splitting on `\n` keeps `\r`-joined records together.
 		expect(parser.parse('{"a":1}' + CR + '{"b":2}' + CR)).toEqual([])
-		// A real `\n` would be needed to flush; proving the buffer held it all.
 		expect(parser.parse(LF)).toEqual([])
+		expect(parser.skipped).toBe(1)
 	})
 })
 
@@ -416,7 +452,7 @@ describe('NDJSONParser — escaped vs. raw newlines inside string values', () =>
 		const parser = new NDJSONParser()
 
 		expect(parser.parse('{"content":"a' + BACKSLASH + 'tb"}' + LF)).toEqual([
-			{ content: 'a' + tabulation + 'b' },
+			{ content: 'a' + TAB_CHARACTER + 'b' },
 		])
 	})
 
@@ -448,7 +484,7 @@ describe('NDJSONParser — whitespace-only line variety', () => {
 		const parser = new NDJSONParser()
 
 		const out = parser.parse(
-			'{"a":1}' + LF + tabulation + LF + FF + LF + VT + LF + CR + LF + '{"b":2}' + LF,
+			'{"a":1}' + LF + TAB_CHARACTER + LF + FF + LF + VT + LF + CR + LF + '{"b":2}' + LF,
 		)
 
 		expect(out).toEqual([{ a: 1 }, { b: 2 }])
@@ -457,7 +493,7 @@ describe('NDJSONParser — whitespace-only line variety', () => {
 	it('skips a mixed run of spaces and tabs on a line', () => {
 		const parser = new NDJSONParser()
 
-		expect(parser.parse('  ' + tabulation + ' ' + LF + '{"a":1}' + LF)).toEqual([{ a: 1 }])
+		expect(parser.parse('  ' + TAB_CHARACTER + ' ' + LF + '{"a":1}' + LF)).toEqual([{ a: 1 }])
 	})
 
 	it('emits nothing for a chunk that is exactly a single newline', () => {
@@ -516,7 +552,7 @@ describe('NDJSONParser — value shapes and JSON semantics', () => {
 		// value assertions need no `if` guard. The `__proto__` survives as a real key.
 		expect(out.map((record) => Object.keys(record))).toEqual([['__proto__', 'a']])
 		expect(out.map((record) => record['a'])).toEqual([1])
-		// The smoking gun: no plain object anywhere gained a `polluted` property.
+		// Own-data property assertion: no plain object anywhere gained a `polluted` property.
 		expect(Reflect.get({}, 'polluted')).toBeUndefined()
 	})
 
@@ -538,22 +574,17 @@ describe('NDJSONParser — value shapes and JSON semantics', () => {
 		}
 		const text = JSON.stringify(big) + LF
 
-		const records: Array<Record<string, unknown>> = []
-		for (const index of Array.from({ length: Math.ceil(text.length / 7) }, (_, step) => step * 7)) {
-			records.push(...parser.parse(text.slice(index, index + 7)))
-		}
+		const records = feedChunks(parser, sliceChunks(text, 7))
 
 		expect(records).toEqual([big])
 	})
 })
 
 describe('NDJSONParser — buffer accumulation integrity over long streams', () => {
-	// Build a stream of `count` records, feed it to a fresh parser one byte at a
-	// time, and collect everything. Pins: no record lost, none duplicated, exact
-	// stream order — that is, the append-split-retain buffering has no off-by-one or
-	// quadratic corruption no matter how granular the chunking.
-	it('emits exactly N records in order for N lines fed one byte at a time', () => {
-		const records = drainByByte(250)
+	// Feeds records in small fragments and asserts exact index order so no record is lost,
+	// duplicated, or corrupted across fragment joins.
+	it('emits exactly N records in order for N lines fed one character at a time', () => {
+		const records = drainCharacters(250)
 
 		expect(records).toHaveLength(250)
 		expect(records.every((record, index) => record['index'] === index)).toBe(true)
@@ -561,22 +592,19 @@ describe('NDJSONParser — buffer accumulation integrity over long streams', () 
 
 	it('emits exactly one record per line across a many-line single chunk', () => {
 		const parser = new NDJSONParser()
-		const stream = Array.from({ length: 500 }, (_, index) => JSON.stringify({ index }) + LF).join(
-			'',
-		)
+		const expected = Array.from({ length: 500 }, (_, index) => ({ index }))
+		const stream = expected.map((record) => JSON.stringify(record) + LF).join('')
 
 		const records = parser.parse(stream)
 
-		expect(records).toHaveLength(500)
-		expect(records[0]).toEqual({ index: 0 })
-		expect(records[499]).toEqual({ index: 499 })
+		expect(records).toEqual(expected)
 	})
 
 	it('returns a fresh array each call — no shared accumulator across parses', () => {
 		const parser = new NDJSONParser()
 
 		// The return type is `readonly Record<string, unknown>[]`, so the compiler
-		// already forbids a caller from mutating it. The runtime guarantee tested here
+		// already forbids a caller from mutating it. The runtime invariant tested here
 		// is that each `parse` hands back a DISTINCT array — never one shared, growing
 		// accumulator — so an earlier result can never gain later records.
 		const first = parser.parse('{"a":1}' + LF)
@@ -620,10 +648,17 @@ describe('NDJSONParser — property / invariant suite (chunking invariance)', ()
 		'{"message":{"role":"assistant","content":""},"done":true,"eval_count":5}' +
 		LF
 
-	const EXPECTED = new NDJSONParser({ strict: false }).parse(CORPUS)
+	const EXPECTED: ReadonlyArray<Record<string, unknown>> = [
+		{ message: { role: 'assistant', content: 'The' }, done: false },
+		{ message: { role: 'assistant', content: ' quick' }, done: false },
+		{ message: { role: 'assistant', content: ' brown' }, done: false },
+		{ message: { role: 'assistant', content: ' fox' }, done: false },
+		{ message: { role: 'assistant', content: ' jumps' }, done: false },
+		{ message: { role: 'assistant', content: '' }, done: true, eval_count: 5 },
+	]
 
-	it('decodes the corpus records, so a chunking has something to lose', () => {
-		expect(EXPECTED.length).toBe(6)
+	it('decodes the corpus records identically on a single parse call', () => {
+		expect(new NDJSONParser({ strict: false }).parse(CORPUS)).toEqual(EXPECTED)
 	})
 
 	it('matches the whole-string parse across fixed-size and two-way-split chunkings', () => {
@@ -645,7 +680,7 @@ describe('NDJSONParser — property / invariant suite (chunking invariance)', ()
 
 	it('reassembles identically at every cut of an exhaustive two-chunk split', () => {
 		const small = '{"a":1}' + LF + '{"b":2}' + LF + '{"c":3}' + LF
-		const expected = new NDJSONParser().parse(small)
+		const expected = [{ a: 1 }, { b: 2 }, { c: 3 }]
 
 		for (const cut of Array.from({ length: small.length + 1 }).keys()) {
 			const parser = new NDJSONParser()
@@ -654,23 +689,15 @@ describe('NDJSONParser — property / invariant suite (chunking invariance)', ()
 		}
 	})
 
-	it('matches the whole-string parse when feeding the corpus byte at a time', () => {
+	it('matches the whole-string parse when feeding the corpus one character at a time', () => {
 		const parser = new NDJSONParser({ strict: false })
-		const records: Array<Record<string, unknown>> = []
-		for (const character of CORPUS) records.push(...parser.parse(character))
-
-		expect(records).toEqual(EXPECTED)
+		expect(feedChunks(parser, Array.from(CORPUS))).toEqual(EXPECTED)
 	})
 })
 
 describe('NDJSONParser — unicode chunk-boundary splits (astral / combining marks / CJK)', () => {
-	// A JSON string value carrying an astral-plane emoji pair (UTF-16 surrogate
-	// pairs — two code units each), a combining-mark sequence (a base character
-	// plus a DISTINCT combining-diacritic code point, not a precomposed glyph),
-	// and CJK ideographs. `parse()` does `buffer += chunk` BEFORE ever calling
-	// `JSON.parse`, so the raw UTF-16 code units are reassembled first — even a
-	// split that lands INSIDE a surrogate pair must still decode identically
-	// once both halves have arrived.
+	// Reassembles raw UTF-16 code units across fragments before calling `parseJSON`,
+	// so even a split inside a surrogate pair decodes identically after both halves arrive.
 	const astral = '\u{1F600}\u{1F601}' // 2 astral emoji = 4 UTF-16 code units (2 surrogate pairs)
 	const combining = 'éà' // base 'e' + combining acute, base 'a' + combining grave
 	const cjk = '你好世界'
@@ -687,23 +714,17 @@ describe('NDJSONParser — unicode chunk-boundary splits (astral / combining mar
 	})
 
 	it('decodes the value byte-identically fed one UTF-16 code unit at a time', () => {
-		const parser = new NDJSONParser()
-		const records: Array<Record<string, unknown>> = []
-		for (const unit of line.split('')) records.push(...parser.parse(unit))
+		const records = feedChunks(new NDJSONParser(), line.split(''))
 
 		expect(records).toEqual(expected)
 	})
 })
 
-describe('NDJSONParser — never-throws on adversarial nesting depth', () => {
+describe('NDJSONParser — never-throws on excessive nesting depth', () => {
 	// `parse()` decodes each line with `parseJSON` from `@orkestrel/contract`,
-	// which catches whatever `JSON.parse` throws and returns `undefined` — so under
-	// `strict: false` a pathological input (a stack-exhausting depth) is swallowed
-	// like any other malformed line, never fatal. Whether the RUNNING engine's
-	// `JSON.parse` actually throws a stack `RangeError` at this depth or parses it
-	// without limit is engine-dependent (the parser's contract holds either way) —
-	// the pin here is that a lenient `parse()` never throws, and the parser is not
-	// derailed for whatever comes next.
+	// which catches whatever `JSON.parse` throws and returns `undefined` — under
+	// `strict: false` a deeply nested input either parses or is skipped without throwing.
+	// The pin here is that lenient `parse()` never throws, and a following line parses.
 	it('never throws on an extremely deeply nested single line, and a following line still parses', () => {
 		const depth = 100_000
 		const line = '{"a":'.repeat(depth) + '1' + '}'.repeat(depth) + LF
@@ -715,84 +736,53 @@ describe('NDJSONParser — never-throws on adversarial nesting depth', () => {
 	})
 })
 
-describe('NDJSONParser — volume / adversarial battery (CI-fast, deterministic)', () => {
-	it('reassembles one very long single line (tens of KB) fed byte-at-a-time', () => {
+describe('NDJSONParser — volume and boundary battery (CI-fast, deterministic)', () => {
+	it('reassembles one very long single line (tens of KB) fed character-at-a-time', () => {
 		const payload = 'x'.repeat(50_000)
 		const line = JSON.stringify({ payload }) + LF
 
-		const parser = new NDJSONParser()
-		const records: Array<Record<string, unknown>> = []
-		for (const character of line) records.push(...parser.parse(character))
+		const records = feedChunks(new NDJSONParser(), Array.from(line))
 
-		expect(records).toHaveLength(1)
-		const [record] = records
-		expect(record).toEqual({ payload })
+		expect(records).toEqual([{ payload }])
 	})
 
 	it('thousands of small records fed in varied chunk sizes: no loss, no duplication, no reorder', () => {
 		const count = 3000
-		const stream = Array.from({ length: count }, (_, index) => JSON.stringify({ index }) + LF).join(
-			'',
-		)
+		const expected = Array.from({ length: count }, (_, index) => ({ index }))
+		const stream = expected.map((record) => JSON.stringify(record) + LF).join('')
 
 		for (const size of [1, 4, 17, 64, 512]) {
-			const parser = new NDJSONParser()
-			const records: Array<Record<string, unknown>> = []
-			for (const position of Array.from(
-				{ length: Math.ceil(stream.length / size) },
-				(_, step) => step * size,
-			)) {
-				records.push(...parser.parse(stream.slice(position, position + size)))
-			}
-
-			expect(records).toHaveLength(count)
-			expect(records.every((record, index) => record['index'] === index)).toBe(true)
+			expect(feedChunks(new NDJSONParser(), sliceChunks(stream, size))).toEqual(expected)
 		}
 	})
 
 	it('skips interleaved malformed lines within a large volume without derailing subsequent records', () => {
 		const count = 1000
-		const stream = Array.from({ length: count }, (_, index) =>
-			[
-				JSON.stringify({ index }) + LF,
-				index % 7 === 0 ? 'not json ' + String(index) + LF : '',
-				index % 11 === 0 ? '[' + String(index) + ']' + LF : '',
-			].join(''),
-		).join('')
+		const expected = Array.from({ length: count }, (_, index) => ({ index }))
+		const stream = expected
+			.map((record, index) =>
+				[
+					JSON.stringify(record) + LF,
+					index % 7 === 0 ? 'not json ' + String(index) + LF : '',
+					index % 11 === 0 ? '[' + String(index) + ']' + LF : '',
+				].join(''),
+			)
+			.join('')
 
-		const parser = new NDJSONParser({ strict: false })
-		const records: Array<Record<string, unknown>> = []
-		for (const position of Array.from(
-			{ length: Math.ceil(stream.length / 3) },
-			(_, step) => step * 3,
-		)) {
-			records.push(...parser.parse(stream.slice(position, position + 3)))
-		}
+		const records = feedChunks(new NDJSONParser({ strict: false }), sliceChunks(stream, 3))
 
-		expect(records).toHaveLength(count)
-		expect(records.every((record, index) => record['index'] === index)).toBe(true)
+		expect(records).toEqual(expected)
 	})
 })
 
 describe('NDJSONParser — SSE-benchmark-scale volume battery (CI-fast, deterministic)', () => {
 	it('parses 10,000 records fed at varied chunk sizes with no loss, duplication, or reorder', () => {
 		const count = 10_000
-		const stream = Array.from({ length: count }, (_, index) => JSON.stringify({ index }) + LF).join(
-			'',
-		)
+		const expected = Array.from({ length: count }, (_, index) => ({ index }))
+		const stream = expected.map((record) => JSON.stringify(record) + LF).join('')
 
 		for (const size of [1, 8, 64, 256, 1024, 4096]) {
-			const parser = new NDJSONParser()
-			const records: Array<Record<string, unknown>> = []
-			for (const position of Array.from(
-				{ length: Math.ceil(stream.length / size) },
-				(_, step) => step * size,
-			)) {
-				records.push(...parser.parse(stream.slice(position, position + size)))
-			}
-
-			expect(records).toHaveLength(count)
-			expect(records.every((record, index) => record['index'] === index)).toBe(true)
+			expect(feedChunks(new NDJSONParser(), sliceChunks(stream, size))).toEqual(expected)
 		}
 	})
 
@@ -800,18 +790,9 @@ describe('NDJSONParser — SSE-benchmark-scale volume battery (CI-fast, determin
 		const payload = 'x'.repeat(1_000_000)
 		const line = JSON.stringify({ payload }) + LF
 
-		const parser = new NDJSONParser()
-		const records: Array<Record<string, unknown>> = []
-		for (const position of Array.from(
-			{ length: Math.ceil(line.length / 1024) },
-			(_, step) => step * 1024,
-		)) {
-			records.push(...parser.parse(line.slice(position, position + 1024)))
-		}
+		const records = feedChunks(new NDJSONParser(), sliceChunks(line, 1024))
 
-		expect(records).toHaveLength(1)
-		const [record] = records
-		expect(record).toEqual({ payload })
+		expect(records).toEqual([{ payload }])
 	})
 })
 
@@ -877,7 +858,7 @@ describe('NDJSONParser — strict mode', () => {
 	it('skips blank lines in strict mode', () => {
 		const parser = new NDJSONParser({ strict: true })
 
-		const chunk = LF + '   ' + LF + tabulation + LF + CR + LF + '{"a":1}' + CR + LF
+		const chunk = LF + '   ' + LF + TAB_CHARACTER + LF + CR + LF + '{"a":1}' + CR + LF
 
 		expect(parser.parse(chunk)).toEqual([{ a: 1 }])
 	})
@@ -926,5 +907,135 @@ describe('NDJSONParser — strict mode', () => {
 
 		expect(observed).toBe(probe === undefined ? 1 : 'SYNTAX')
 		expect(parser.parse('{"ok":true}' + LF)).toEqual([{ ok: true }])
+	})
+})
+
+describe('NDJSONParser — limit, flush, skipped, and line context', () => {
+	it('accepts a line at exact limit, skips newline-free discard tails, and throws LIMIT in either mode', () => {
+		const exactParser = new NDJSONParser({ limit: 7 })
+		expect(exactParser.parse('{"a":1')).toEqual([])
+		expect(exactParser.parse('}' + LF)).toEqual([{ a: 1 }])
+
+		const flushExact = new NDJSONParser({ limit: 7 })
+		expect(flushExact.parse('{"a":1}')).toEqual([])
+		expect(flushExact.flush()).toEqual([{ a: 1 }])
+
+		const strictLimit = new NDJSONParser({ strict: true, limit: 7 })
+		expect(strictLimit.parse('{"a":1}' + LF)).toEqual([{ a: 1 }])
+		expect(strictLimit.parse('{"b":2')).toEqual([])
+		const strictErr = captureError(() => strictLimit.parse('34'))
+		expect(isNDJSONError(strictErr) && strictErr.code).toBe('LIMIT')
+		expect(isNDJSONError(strictErr) && strictErr.context).toEqual({ limit: 7, line: 2 })
+		expect(strictLimit.parse('continuation-without-newline')).toEqual([])
+		expect(strictLimit.parse('56}' + LF + '{"c":3}' + LF)).toEqual([{ c: 3 }])
+		const strictLine = captureError(() => strictLimit.parse('bad' + LF))
+		expect(isNDJSONError(strictLine) && strictLine.code).toBe('SYNTAX')
+		expect(isNDJSONError(strictLine) && strictLine.context).toEqual({ line: 4 })
+
+		const lenientLimit = new NDJSONParser({ strict: false, limit: 7 })
+		expect(lenientLimit.parse('{"a":1}' + LF)).toEqual([{ a: 1 }])
+		expect(lenientLimit.parse('{"b":2')).toEqual([])
+		const lenientErr = captureError(() => lenientLimit.parse('34'))
+		expect(isNDJSONError(lenientErr) && lenientErr.code).toBe('LIMIT')
+		expect(isNDJSONError(lenientErr) && lenientErr.context).toEqual({ limit: 7, line: 2 })
+		expect(lenientLimit.parse('continuation-without-newline')).toEqual([])
+		expect(lenientLimit.parse('56}' + LF + '{"c":3}' + LF)).toEqual([{ c: 3 }])
+		const lenientOver = captureError(() => lenientLimit.parse('{"toolong":1}' + LF))
+		expect(isNDJSONError(lenientOver) && lenientOver.code).toBe('LIMIT')
+		expect(isNDJSONError(lenientOver) && lenientOver.context).toEqual({ limit: 7, line: 4 })
+	})
+
+	it('keeps physical stream line counts across mid-chunk throws', () => {
+		const splitA = new NDJSONParser()
+		const firstThrow = captureError(() =>
+			splitA.parse('{"a":1}' + LF + 'bad' + LF + '{"b":2}' + LF),
+		)
+		expect(isNDJSONError(firstThrow) && firstThrow.context).toEqual({ line: 2 })
+		const secondThrowA = captureError(() => splitA.parse('worse' + LF))
+		expect(isNDJSONError(secondThrowA) && secondThrowA.context).toEqual({ line: 4 })
+
+		const splitB = new NDJSONParser()
+		expect(isNDJSONError(captureError(() => splitB.parse('{"a":1}' + LF + 'bad' + LF)))).toBe(true)
+		const secondThrowB = captureError(() => splitB.parse('{"b":2}' + LF + 'worse' + LF))
+		expect(isNDJSONError(secondThrowB) && secondThrowB.context).toEqual({ line: 4 })
+
+		const parser = new NDJSONParser({ limit: 8 })
+		const error = captureError(() =>
+			parser.parse(
+				'{"a":1}' + LF + '{"toolong":1}' + LF + '{"b":2}' + CR + LF + '{"c":3}' + LF + 'tail',
+			),
+		)
+
+		expect(isNDJSONError(error) && error.code).toBe('LIMIT')
+		expect(isNDJSONError(error) && error.context).toEqual({ limit: 8, line: 2 })
+		expect(parser.parse('{"ok":1}' + LF)).toEqual([{ ok: 1 }])
+		const laterError = captureError(() => parser.parse('bad' + LF))
+		expect(isNDJSONError(laterError) && laterError.code).toBe('SYNTAX')
+		expect(isNDJSONError(laterError) && laterError.context).toEqual({ line: 6 })
+	})
+
+	it('exits discarding state when flush or clear runs and advances or resets line numbers', () => {
+		const flushParser = new NDJSONParser({ limit: 7 })
+		const flushLimit = captureError(() => flushParser.parse('{"too":"long"'))
+		expect(isNDJSONError(flushLimit) && flushLimit.code).toBe('LIMIT')
+		expect(flushParser.flush()).toEqual([])
+		expect(flushParser.parse('{"a":1}' + LF)).toEqual([{ a: 1 }])
+		const afterDiscardFlush = captureError(() => flushParser.parse('bad' + LF))
+		expect(isNDJSONError(afterDiscardFlush) && afterDiscardFlush.context).toEqual({ line: 3 })
+
+		const clearParser = new NDJSONParser({ limit: 7 })
+		expect(clearParser.parse('{"x":1}' + LF)).toEqual([{ x: 1 }])
+		const clearLimit = captureError(() => clearParser.parse('{"too":"long"'))
+		expect(isNDJSONError(clearLimit) && clearLimit.code).toBe('LIMIT')
+		clearParser.clear()
+		expect(clearParser.parse('{"b":2}' + LF)).toEqual([{ b: 2 }])
+		const afterClear = captureError(() => clearParser.parse('bad' + LF))
+		expect(isNDJSONError(afterClear) && afterClear.context).toEqual({ line: 2 })
+		clearParser.clear()
+		const firstLineAfterClear = captureError(() => clearParser.parse('bad' + LF))
+		expect(isNDJSONError(firstLineAfterClear) && firstLineAfterClear.context).toEqual({ line: 1 })
+	})
+
+	it('flushes trailing partial lines in strict mode and advances line numbers across flushes', () => {
+		const validParser = new NDJSONParser()
+		const emptyFlushA = validParser.flush()
+		const emptyFlushB = validParser.flush()
+		expect(emptyFlushA).toEqual([])
+		expect(emptyFlushB).toEqual([])
+		expect(emptyFlushA).not.toBe(emptyFlushB)
+		expect(validParser.parse('{"x":1}' + LF + '   \t')).toEqual([{ x: 1 }])
+		expect(validParser.flush()).toEqual([])
+		expect(validParser.parse('{"y":2}' + CR)).toEqual([])
+		expect(validParser.flush()).toEqual([{ y: 2 }])
+		const afterValidFlush = captureError(() => validParser.parse('bad' + LF))
+		expect(isNDJSONError(afterValidFlush) && afterValidFlush.context).toEqual({ line: 4 })
+
+		const strictSyntax = new NDJSONParser()
+		strictSyntax.parse('{"bad":')
+		const syntaxError = captureError(() => strictSyntax.flush())
+		expect(isNDJSONError(syntaxError) && syntaxError.code).toBe('SYNTAX')
+		expect(isNDJSONError(syntaxError) && syntaxError.context).toEqual({ line: 1 })
+		expect(strictSyntax.parse('{"after":1}' + LF)).toEqual([{ after: 1 }])
+
+		const strictRecord = new NDJSONParser()
+		strictRecord.parse('[1,2]')
+		const recordError = captureError(() => strictRecord.flush())
+		expect(isNDJSONError(recordError) && recordError.code).toBe('RECORD')
+		expect(isNDJSONError(recordError) && recordError.context).toEqual({ line: 1 })
+		expect(strictRecord.parse('{"after":2}' + LF)).toEqual([{ after: 2 }])
+	})
+
+	it('counts skipped invalid lines in lenient mode, skips blanks without counting, and resets on clear', () => {
+		const parser = new NDJSONParser({ strict: false })
+
+		expect(parser.skipped).toBe(0)
+		expect(parser.parse(LF + '   ' + LF + '{"a":1}' + LF)).toEqual([{ a: 1 }])
+		expect(parser.skipped).toBe(0)
+		expect(parser.parse('bad' + LF + '42' + LF + '{"partial":')).toEqual([])
+		expect(parser.skipped).toBe(2)
+		expect(parser.flush()).toEqual([])
+		expect(parser.skipped).toBe(3)
+		parser.clear()
+		expect(parser.skipped).toBe(0)
 	})
 })

@@ -15,19 +15,28 @@ import { captureError } from '@orkestrel/test'
 import { describe, expect, it } from 'vitest'
 import {
 	BACKSLASH,
+	buildArrayToJSONRecord,
+	buildLengthProxy,
+	buildThrowingElementArray,
+	buildThrowingGetterRecord,
+	buildThrowingLengthProxy,
+	buildThrowingOptionProxy,
+	buildUndefinedToJSONRecord,
 	CLEAN_CORPUS,
 	CLEAN_RECORDS,
 	CR,
-	drainByByte,
+	drainCharacters,
 	drainStream,
 	FF,
+	INVALID_OPTIONS,
 	LF,
 	MALFORMED_LINES,
 	MIXED_CORPUS,
 	MIXED_RECORDS,
 	NON_RECORD_LINES,
 	NON_STRING_CHUNKS,
-	tabulation,
+	STRICT_OPTIONS,
+	TAB_CHARACTER,
 	TRIMMED_SPACES,
 	VT,
 } from './setup.js'
@@ -35,11 +44,11 @@ import {
 describe('wire constants', () => {
 	it('spells each constant as the single character its name denotes', () => {
 		// Second route: the compiler's escape table rather than `String.fromCharCode`.
-		expect([LF, CR, tabulation, FF, VT, BACKSLASH]).toEqual(['\n', '\r', '\t', '\f', '\v', '\\'])
+		expect([LF, CR, TAB_CHARACTER, FF, VT, BACKSLASH]).toEqual(['\n', '\r', '\t', '\f', '\v', '\\'])
 	})
 
 	it('keeps every constant distinct and one character wide, so a corpus can mix them', () => {
-		const constants = [LF, CR, tabulation, FF, VT, BACKSLASH]
+		const constants = [LF, CR, TAB_CHARACTER, FF, VT, BACKSLASH]
 
 		expect(new Set(constants).size).toBe(constants.length)
 		expect(constants.filter((constant) => constant.length !== 1)).toEqual([])
@@ -50,7 +59,7 @@ describe('wire constants', () => {
 		// BACKSLASH plus a letter. Second route: the platform's JSON grammar decodes it.
 		const decoded: unknown = JSON.parse('{"content":"a' + BACKSLASH + 'nb' + BACKSLASH + 'tc"}')
 
-		expect(decoded).toEqual({ content: 'a' + LF + 'b' + tabulation + 'c' })
+		expect(decoded).toEqual({ content: 'a' + LF + 'b' + TAB_CHARACTER + 'c' })
 	})
 })
 
@@ -64,13 +73,13 @@ describe('drainStream', () => {
 	})
 })
 
-describe('drainByByte', () => {
+describe('drainCharacters', () => {
 	it('parses the requested count of numbered records one character at a time', () => {
-		expect(drainByByte(3)).toEqual([{ index: 0 }, { index: 1 }, { index: 2 }])
+		expect(drainCharacters(3)).toEqual([{ index: 0 }, { index: 1 }, { index: 2 }])
 	})
 
 	it('returns an empty array when count is zero', () => {
-		expect(drainByByte(0)).toEqual([])
+		expect(drainCharacters(0)).toEqual([])
 	})
 })
 
@@ -126,7 +135,37 @@ describe('strict-mode fixtures', () => {
 			return !isInstance(error, SyntaxError)
 		}).map(([, space]) => space)
 
-		expect(admitted).toEqual([tabulation, CR, ' '])
+		expect(admitted).toEqual([TAB_CHARACTER, CR, ' '])
+	})
+
+	it('exposes strict option variants, malformed option entries, and serialization fault builders', () => {
+		expect(STRICT_OPTIONS).toStrictEqual([undefined, {}, { strict: undefined }, { strict: true }])
+		expect(INVALID_OPTIONS.map(([title]) => title)).toEqual([
+			'non-record null',
+			'non-record primitive',
+			'non-record array',
+			'string strict flag true',
+			'string strict flag false',
+			'numeric strict flag',
+			'zero limit',
+			'negative limit',
+			'fractional limit',
+			'NaN limit',
+			'infinite limit',
+			'string limit',
+			'unknown key',
+		])
+		expect(JSON.stringify(buildArrayToJSONRecord())).toBe('[1,2]')
+		expect(JSON.stringify(buildUndefinedToJSONRecord())).toBeUndefined()
+		expect(captureError(() => Object.values(buildThrowingGetterRecord()))).toBeInstanceOf(Error)
+		expect(captureError(() => buildThrowingElementArray()[0])).toBeInstanceOf(Error)
+		expect(captureError(() => Reflect.ownKeys(buildThrowingOptionProxy()))).toBeInstanceOf(
+			RangeError,
+		)
+		expect(captureError(() => buildThrowingLengthProxy().length)).toBeInstanceOf(Error)
+		expect(buildLengthProxy(2 ** 32).length).toBe(2 ** 32)
+		expect(buildLengthProxy(-1).length).toBe(-1)
+		expect(buildLengthProxy(1.5).length).toBe(1.5)
 	})
 
 	it('decodes CLEAN_CORPUS to CLEAN_RECORDS', () => {

@@ -1,11 +1,11 @@
 import { NDJSONParser, createNDJSONParser, isNDJSONError } from '@src/core'
 import { captureError, feedChunks } from '@orkestrel/test'
 import { describe, expect, it } from 'vitest'
-import { LF } from '../../setup.js'
+import { INVALID_OPTIONS, LF, buildThrowingOptionProxy } from '../../setup.js'
 
 // The parser factory — createNDJSONParser returns a working NDJSONParserInterface.
-// Full buffering / malformed / cross-chunk behavior lives in NDJSONParser.test.ts;
-// here we assert the factory hands back a usable, independent handle.
+// Full buffering, malformed, and cross-chunk behavior lives in NDJSONParser.test.ts;
+// these cases assert the factory hands back isolated, working handles.
 
 describe('createNDJSONParser', () => {
 	it('returns a working NDJSONParserInterface (parses a complete line)', () => {
@@ -40,26 +40,22 @@ describe('createNDJSONParser', () => {
 		expect(first.parse('}\n')).toEqual([{ a: 1 }])
 	})
 
-	it('isolates state across independent createNDJSONParser() instances', () => {
-		const first = createNDJSONParser()
-		const second = createNDJSONParser()
-
-		expect(first.parse('{"buffered":true')).toEqual([])
-		expect(second.parse('{"independent":true}\n')).toEqual([{ independent: true }])
-		// The first instance's buffered fragment is untouched by the second's activity.
-		expect(first.parse('}\n')).toEqual([{ buffered: true }])
-	})
-
-	it('behaves identically between createNDJSONParser() and `new NDJSONParser()` over a shared corpus', () => {
+	it('matches literal corpus records and direct NDJSONParser output', () => {
 		const corpus =
 			'{"message":{"content":"The"},"done":false}\n' +
 			'{"message":{"content":" quick"},"done":false}\n' +
 			'{"message":{"content":""},"done":true,"eval_count":2}\n'
+		const expected = [
+			{ message: { content: 'The' }, done: false },
+			{ message: { content: ' quick' }, done: false },
+			{ message: { content: '' }, done: true, eval_count: 2 },
+		]
 
 		const fromFactory = feedChunks(createNDJSONParser(), [corpus])
 		const fromClass = feedChunks(new NDJSONParser(), [corpus])
 
-		expect(fromFactory).toEqual(fromClass)
+		expect(fromFactory).toEqual(expected)
+		expect(fromClass).toEqual(expected)
 	})
 
 	it('refuses a bad line through the factory by default', () => {
@@ -68,9 +64,45 @@ describe('createNDJSONParser', () => {
 		expect(isNDJSONError(error) && error.code).toBe('SYNTAX')
 	})
 
-	it('skips a bad line when built lenient', () => {
+	it('skips a bad line when built lenient and counts skipped lines across flush', () => {
 		const parser = createNDJSONParser({ strict: false })
 
-		expect(parser.parse('not json' + LF + '{"a":1}' + LF)).toEqual([{ a: 1 }])
+		expect(parser.parse('not json' + LF + '{"a":1}' + LF + '{"unterminated":')).toEqual([{ a: 1 }])
+		expect(parser.skipped).toBe(1)
+		expect(parser.flush()).toEqual([])
+		expect(parser.skipped).toBe(2)
+		parser.clear()
+		expect(parser.skipped).toBe(0)
+	})
+
+	it('flushes a trailing valid record and enforces configured limit', () => {
+		const parser = createNDJSONParser({ limit: 10 })
+
+		expect(parser.parse('{"a":1}')).toEqual([])
+		expect(parser.flush()).toEqual([{ a: 1 }])
+		const limitError = captureError(() => parser.parse('{"toolong":1}'))
+		expect(isNDJSONError(limitError) && limitError.code).toBe('LIMIT')
+	})
+
+	it.for(INVALID_OPTIONS)('refuses malformed option (%s) with OPTION', ([, options]) => {
+		const error = captureError(() => Reflect.apply(createNDJSONParser, undefined, [options]))
+
+		expect(isNDJSONError(error) && error.code).toBe('OPTION')
+	})
+
+	it('forwards key, known keys, and underlying cause in OPTION failures', () => {
+		const unknownError = captureError(() =>
+			Reflect.apply(createNDJSONParser, undefined, [{ unknownKey: true }]),
+		)
+		expect(isNDJSONError(unknownError) && unknownError.code).toBe('OPTION')
+		expect(isNDJSONError(unknownError) && unknownError.context).toEqual({
+			key: 'unknownKey',
+			reason: 'unknown',
+			known: ['strict', 'limit'],
+		})
+
+		const trapError = captureError(() => createNDJSONParser(buildThrowingOptionProxy()))
+		expect(isNDJSONError(trapError) && trapError.code).toBe('OPTION')
+		expect(isNDJSONError(trapError) && trapError.cause).toBeInstanceOf(RangeError)
 	})
 })

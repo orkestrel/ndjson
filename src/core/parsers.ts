@@ -1,12 +1,13 @@
-import { isRecord, isString, parseJSON } from '@orkestrel/contract'
+import { isRecord, parseJSON } from '@orkestrel/contract'
+import { extractNDJSONLines } from './helpers.js'
 
 /**
  * Parses a complete NDJSON (newline-delimited JSON) string into an array of plain records,
- * returning `undefined` when the input is empty or any non-empty line is not a JSON object.
+ * returning `undefined` when the input is empty or any non-blank line is not a JSON object.
  *
  * @remarks
  * Splits on `\n` and trims each line with `String.prototype.trim`, skipping blank or
- * whitespace-only lines. Every non-empty line must decode through `parseJSON` to a plain
+ * whitespace-only lines. Every non-blank line must decode through `parseJSON` to a plain
  * record passing {@link isRecord}; returns `undefined` instead of throwing when the input
  * is not a string, holds no records, or contains any malformed or non-record line.
  *
@@ -23,14 +24,8 @@ import { isRecord, isString, parseJSON } from '@orkestrel/contract'
  * ```
  */
 export function parseNDJSON(text: string): ReadonlyArray<Record<string, unknown>> | undefined {
-	if (!isString(text)) return undefined
-	const records: Array<Record<string, unknown>> = []
-	for (const raw of text.split('\n')) {
-		const line = raw.trim()
-		if (line.length === 0) continue
-		const value = parseJSON(line)
-		if (!isRecord(value)) return undefined
-		records.push(value)
-	}
-	return records.length > 0 ? records : undefined
+	const lines = extractNDJSONLines(text)
+	if (lines.length === 0) return undefined
+	const values = lines.map((line) => parseJSON(line))
+	return values.every(isRecord) ? values : undefined
 }

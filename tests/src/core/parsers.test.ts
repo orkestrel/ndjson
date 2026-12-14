@@ -10,7 +10,7 @@ import {
 	NON_RECORD_LINES,
 	NON_STRING_CHUNKS,
 	TRIMMED_SPACES,
-	tabulation,
+	TAB_CHARACTER,
 } from '../../setup.js'
 
 describe('parseNDJSON — valid records', () => {
@@ -42,7 +42,7 @@ describe('parseNDJSON — valid records', () => {
 			LF
 
 		expect(parseNDJSON(input)).toEqual([
-			{ n: 1, s: 'line1' + LF + 'line2' + tabulation + CR, b: true, z: null, o: { k: [1, 2] } },
+			{ n: 1, s: 'line1' + LF + 'line2' + TAB_CHARACTER + CR, b: true, z: null, o: { k: [1, 2] } },
 			{ emoji: '\u{1F600}', cjk: '你好' },
 		])
 	})
@@ -81,7 +81,7 @@ describe('parseNDJSON — empty and blank inputs', () => {
 		['single LF', LF],
 		['single CRLF', CR + LF],
 		['multiple newlines', LF + LF + LF],
-		['mixed whitespace lines', '  ' + tabulation + LF + CR + LF + '   '],
+		['mixed whitespace lines', '  ' + TAB_CHARACTER + LF + CR + LF + '   '],
 	])('returns undefined for %s', ([, input]) => {
 		expect(parseNDJSON(input)).toBeUndefined()
 	})

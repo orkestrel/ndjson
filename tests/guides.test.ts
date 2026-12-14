@@ -52,7 +52,16 @@ await new GuideCommand({
 	const { isRecord, parseJSON } = await import('@orkestrel/contract')
 	const { computeSymbolKey, findMissingSymbols } = await import('@orkestrel/guide')
 	const { captureError, requireValue } = await import('@orkestrel/test')
-	const { NDJSONParser, createNDJSONParser, isNDJSONError } = await import('@src/core')
+	const {
+		NDJSONParser,
+		createNDJSONParser,
+		extractNDJSONLines,
+		isNDJSONError,
+		isNDJSONErrorCode,
+		matchesNDJSON,
+		parseNDJSON,
+		renderNDJSON,
+	} = await import('@src/core')
 	const { describe, expect, it } = await import('vitest')
 
 	it('lists at least one guide in the manifest', () => {
@@ -290,7 +299,54 @@ await new GuideCommand({
 
 		it('carries the README usage fence lines the transcription copies', () => {
 			expect(readmeText).toContain(
-				"import { createNDJSONParser } from '@orkestrel/ndjson'\n\nconst parser = createNDJSONParser()\nparser.parse('{\"a\":1}\\n{\"b\":2}\\n') // [{ a: 1 }, { b: 2 }]\nparser.parse('{\"c\":3}') // [] - buffered until its trailing newline arrives\nparser.parse('\\n') // [{ c: 3 }]\n\nparser.parse('\\n\\n{\"d\":4}\\n') // [{ d: 4 }] - blank lines skipped\nparser.parse('not json\\n') // throws an NDJSONError with code 'SYNTAX'\n\nparser.clear() // drop buffered partial line - reuse for a fresh stream\n\nconst lenient = createNDJSONParser({ strict: false })\nlenient.parse('not json\\n\\n{\"e\":5}\\n') // [{ e: 5 }] - malformed and blank lines skipped",
+				"import { createNDJSONParser, isNDJSONError } from '@orkestrel/ndjson'\n\nconst parser = createNDJSONParser()\nparser.parse('{\"a\":1}\\n{\"b\":2}\\n') // [{ a: 1 }, { b: 2 }]\nparser.parse('{\"c\":3}') // [] - buffered until its trailing newline arrives\nparser.parse('\\n') // [{ c: 3 }]\n\nparser.parse('\\n\\n{\"d\":4}\\n') // [{ d: 4 }] - blank lines skipped\ntry {\n\tparser.parse('not json\\n')\n} catch (error) {\n\tif (isNDJSONError(error)) error.code // 'SYNTAX'\n}\n\nparser.clear() // drop buffered partial line - reuse for a fresh stream\n\nconst lenient = createNDJSONParser({ strict: false })\nlenient.parse('not json\\n\\n{\"e\":5}\\n') // [{ e: 5 }] - malformed and blank lines skipped",
+			)
+		})
+
+		it('returns the Validators fence results and matches the guide snippet', () => {
+			expect(isNDJSONErrorCode('LIMIT')).toBe(true)
+			expect(isNDJSONErrorCode('UNKNOWN')).toBe(false)
+			expect(guideText).toContain(
+				"isNDJSONErrorCode('LIMIT') // true\nisNDJSONErrorCode('UNKNOWN') // false",
+			)
+		})
+
+		it('returns the Parsers fence values and matches the guide snippet', () => {
+			expect(parseNDJSON('{"a":1}\n{"b":2}\n')).toEqual([{ a: 1 }, { b: 2 }])
+			expect(parseNDJSON('{"a":1}')).toEqual([{ a: 1 }])
+			expect(parseNDJSON('not json')).toBeUndefined()
+			expect(guideText).toContain(
+				'parseNDJSON(\'{"a":1}\\n{"b":2}\\n\') // [{ a: 1 }, { b: 2 }]\nparseNDJSON(\'{"a":1}\') // [{ a: 1 }]\nparseNDJSON(\'not json\') // undefined',
+			)
+		})
+
+		it('returns the Helpers fences values and matches the guide snippets', () => {
+			expect(extractNDJSONLines('  {"a":1}\n\n{"b":2}\r\n')).toEqual(['{"a":1}', '{"b":2}'])
+			expect(extractNDJSONLines('   \n  ')).toEqual([])
+			expect(matchesNDJSON('{"a":1}\n{"b":2}\n')).toBe(true)
+			expect(matchesNDJSON('{"a":1}')).toBe(false)
+			expect(matchesNDJSON('[1]\n[2]')).toBe(false)
+			expect(renderNDJSON([{ a: 1 }, { b: 2 }])).toBe('{"a":1}\n{"b":2}\n')
+			expect(renderNDJSON([])).toBe('')
+			expect(guideText).toContain(
+				'extractNDJSONLines(\'  {"a":1}\\n\\n{"b":2}\\r\\n\') // [\'{"a":1}\', \'{"b":2}\']\nextractNDJSONLines(\'   \\n  \') // []',
+			)
+			expect(guideText).toContain(
+				'matchesNDJSON(\'{"a":1}\\n{"b":2}\\n\') // true\nmatchesNDJSON(\'{"a":1}\') // false — single record requires at least two lines\nmatchesNDJSON(\'[1]\\n[2]\') // false — lines are arrays, not records',
+			)
+			expect(guideText).toContain(
+				'renderNDJSON([{ a: 1 }, { b: 2 }]) // \'{"a":1}\\n{"b":2}\\n\'\nrenderNDJSON([]) // \'\'',
+			)
+		})
+
+		it('returns the Methods bounded lenient fence values and matches the guide snippet', () => {
+			const buffered = new NDJSONParser({ strict: false, limit: 32 })
+
+			expect(buffered.parse('bad\n{"tail":1}')).toEqual([])
+			expect(buffered.skipped).toBe(1)
+			expect(buffered.flush()).toEqual([{ tail: 1 }])
+			expect(guideText).toContain(
+				'const buffered = new NDJSONParser({ strict: false, limit: 32 })\nbuffered.parse(\'bad\\n{"tail":1}\') // []\nbuffered.skipped // 1\nbuffered.flush() // [{ tail: 1 }]',
 			)
 		})
 	})

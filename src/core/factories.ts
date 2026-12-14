@@ -3,12 +3,13 @@ import { NDJSONParser } from './NDJSONParser.js'
 
 /**
  * Creates an NDJSON (newline-delimited JSON) stream parser and returns it as an
- * {@link NDJSONParserInterface} — a fresh {@link NDJSONParser} holding the buffer,
- * so a caller holds the published contract rather than the class.
+ * {@link NDJSONParserInterface} — a fresh {@link NDJSONParser} holding isolated buffer
+ * state, so a caller holds the published interface contract rather than the class.
  *
- * @param options - The parser options; `strict: false` skips a complete line that is not a
- *   JSON object. Default: a strict parser
+ * @param options - Parser options configuring `strict` mode and optional line `limit`
  * @returns A working {@link NDJSONParserInterface}
+ * @throws {NDJSONError} Thrown with code `'OPTION'` when `options`, `strict`, or `limit`
+ *   fails validation.
  *
  * @example Create a parser
  * ```ts

@@ -2,9 +2,9 @@
 // Vitest project (`setupFiles[0]`). Keep this file free of `node:*` and of
 // `document` / `window`: this package is core-only.
 //
-// Scoped to the `ndjson` corpus this workspace ships today: NDJSON
-// line-terminator constants and stream drain helpers.
+// Scoped to the `ndjson` corpus, option fixtures, and serialization record helpers.
 
+import { feedChunks, sliceChunks } from '@orkestrel/test'
 import { NDJSONParser } from '@src/core'
 import { afterEach, vi } from 'vitest'
 
@@ -18,26 +18,24 @@ afterEach(() => {
 // in source (a literal `'\r'` is identical, but the codepoint removes doubt).
 export const LF = String.fromCharCode(10)
 export const CR = String.fromCharCode(13)
-export const tabulation = String.fromCharCode(9)
+export const TAB_CHARACTER = String.fromCharCode(9)
 export const FF = String.fromCharCode(12)
 export const VT = String.fromCharCode(11)
 export const BACKSLASH = String.fromCharCode(92)
 
 /** Parses a stream through fixed-size chunks and collects its records. */
 export function drainStream(stream: string, size: number): ReadonlyArray<Record<string, unknown>> {
-	const parser = new NDJSONParser()
-	return Array.from({ length: Math.ceil(stream.length / size) }, (_, index) =>
-		parser.parse(stream.slice(index * size, (index + 1) * size)),
-	).flat()
+	if (stream.length === 0) return []
+	return feedChunks(new NDJSONParser(), sliceChunks(stream, size))
 }
 
 /** Parses numbered records one character at a time and collects them. */
-export function drainByByte(count: number): ReadonlyArray<Record<string, unknown>> {
-	const parser = new NDJSONParser()
+export function drainCharacters(count: number): ReadonlyArray<Record<string, unknown>> {
+	if (count <= 0) return []
 	const stream = Array.from({ length: count }, (_, index) => JSON.stringify({ index }) + LF).join(
 		'',
 	)
-	return Array.from(stream, (character) => parser.parse(character)).flat()
+	return feedChunks(new NDJSONParser(), Array.from(stream))
 }
 
 // ── Strict-mode fixtures: refused lines, trimmed spaces, and hand-decoded corpora ──
@@ -66,15 +64,29 @@ export const NON_RECORD_LINES: ReadonlyArray<readonly [string, string]> = Object
 	['false', 'false'],
 ])
 
-/** Lists option values that leave a parser strict: absence, `true`, and every value other than `false`. */
+/** Lists option values that leave a parser strict: absence, `undefined`, or `true`. */
 export const STRICT_OPTIONS: readonly unknown[] = Object.freeze([
 	undefined,
 	{},
 	{ strict: undefined },
 	{ strict: true },
-	{ strict: 'true' },
-	{ strict: 'false' },
-	{ strict: 0 },
+])
+
+/** Lists malformed parser option inputs refused with `NDJSONError` code `'OPTION'`. */
+export const INVALID_OPTIONS: ReadonlyArray<readonly [string, unknown]> = Object.freeze([
+	['non-record null', null],
+	['non-record primitive', 42],
+	['non-record array', []],
+	['string strict flag true', { strict: 'true' }],
+	['string strict flag false', { strict: 'false' }],
+	['numeric strict flag', { strict: 0 }],
+	['zero limit', { limit: 0 }],
+	['negative limit', { limit: -1 }],
+	['fractional limit', { limit: 1.5 }],
+	['NaN limit', { limit: Number.NaN }],
+	['infinite limit', { limit: Number.POSITIVE_INFINITY }],
+	['string limit', { limit: '10' }],
+	['unknown key', { unknownKey: true }],
 ])
 
 /** Lists titled chunk values that are not strings, none of which a stream ever delivers as text. */
@@ -128,7 +140,7 @@ export const CLEAN_CORPUS =
 	LF +
 	LF +
 	'   ' +
-	tabulation +
+	TAB_CHARACTER +
 	LF +
 	'{"id":2,"nested":{"list":[1,2,3]}}' +
 	CR +
@@ -187,3 +199,75 @@ export const MIXED_RECORDS: ReadonlyArray<Record<string, unknown>> = Object.free
 	{ d: { e: [true] } },
 	{ f: 'g' },
 ])
+
+/** Builds a throwing getter record fixture for serialization failure tests. */
+export function buildThrowingGetterRecord(): Record<string, unknown> {
+	return Object.defineProperty({}, 'boom', {
+		enumerable: true,
+		get() {
+			throw new Error('getter fault')
+		},
+	})
+}
+
+/** Builds a record whose `toJSON` returns an array for refusal tests. */
+export function buildArrayToJSONRecord(): Record<string, unknown> {
+	return {
+		toJSON() {
+			return [1, 2]
+		},
+	}
+}
+
+/** Builds a record whose `toJSON` returns `undefined` for refusal tests. */
+export function buildUndefinedToJSONRecord(): Record<string, unknown> {
+	return {
+		toJSON() {
+			return undefined
+		},
+	}
+}
+
+/** Builds an array whose slot getter throws an `Error` for serialization failure tests. */
+export function buildThrowingElementArray(): ReadonlyArray<Record<string, unknown>> {
+	const records: Array<Record<string, unknown>> = [{ a: 1 }]
+	Object.defineProperty(records, 0, {
+		enumerable: true,
+		get() {
+			throw new Error('slot fault')
+		},
+	})
+	return records
+}
+
+/** Builds a proxy options container whose `ownKeys` trap throws a `RangeError`. */
+export function buildThrowingOptionProxy(): Record<string, unknown> {
+	return new Proxy(
+		{},
+		{
+			ownKeys() {
+				throw new RangeError('option trap')
+			},
+		},
+	)
+}
+
+/** Builds an array proxy whose `length` getter throws an `Error`. */
+export function buildThrowingLengthProxy(): ReadonlyArray<Record<string, unknown>> {
+	return new Proxy([{ a: 1 }], {
+		get(target, key, receiver) {
+			if (key === 'length') throw new Error('length fault')
+			return Reflect.get(target, key, receiver)
+		},
+	})
+}
+
+/** Builds an array proxy whose `length` getter returns `length`. */
+export function buildLengthProxy(length: number): ReadonlyArray<Record<string, unknown>> {
+	return new Proxy([{ a: 1 }], {
+		get(target, key, receiver) {
+			if (key === 'length') return length
+			return Reflect.get(target, key, receiver)
+		},
+	})
+}
